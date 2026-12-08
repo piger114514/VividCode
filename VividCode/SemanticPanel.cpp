@@ -26,7 +26,28 @@ SemanticPanel::SemanticPanel(QWidget *parent) : QWidget(parent) {
     for (const QString &type : {"calls", "possible_call", "inherits", "implements", "member_ref", "references", "overrides"}) relationType->addItem(relationDisplayName(type), type);
     row->addWidget(relationType);
     buildConfiguration = new QComboBox; buildConfiguration->setObjectName("csharpConfiguration"); buildConfiguration->addItems({"Debug", "Release"}); row->addWidget(buildConfiguration);
-    targetFramework = new QLineEdit; targetFramework->setObjectName("csharpFramework"); targetFramework->setPlaceholderText(UiLanguage::text("Target framework (blank for project default)")); row->addWidget(targetFramework, 1);
+    frameworkChoices = new QComboBox; frameworkChoices->setEditable(true);
+    targetFramework = frameworkChoices->lineEdit(); targetFramework->setObjectName("csharpFramework"); targetFramework->setPlaceholderText(UiLanguage::text("Target framework (blank for project default)")); row->addWidget(frameworkChoices, 1);
+    auto *profileLayout = new QFormLayout;
+    profileLayout->setContentsMargins(0, 0, 0, 0);
+    layout->addLayout(profileLayout);
+    for (const QString &lang : QStringList{"c++", "c#", "python", "javascript", "java"}) {
+        auto *picker = new QComboBox;
+        picker->setObjectName("analysisProfile-" + lang);
+        picker->setAccessibleName(languageName(lang) + " " + UiLanguage::text("Analysis configuration"));
+        profileLayout->addRow(languageName(lang), picker);
+        profileLayout->setRowVisible(picker, false);
+        profileControls[lang] = picker;
+        connect(picker, &QComboBox::currentIndexChanged, this, [this, lang](int index) {
+            if (index < 0 || root.isEmpty() || isBusy()) return;
+            const auto entry = profiles.value(lang).at(index);
+            selectedEntries[lang] = entry;
+            QSettings settings(VividCode::sharedHome() + "/analysis-projects.ini", QSettings::IniFormat);
+            settings.setValue(VividCode::projectCacheKey(root) + "/profile/" + lang, entry.key());
+            languageSnapshots.remove(lang);
+            emit refreshRequested();
+        });
+    }
     status = new QLabel(UiLanguage::text("Open a project to detect its configuration. Right-click to refresh or import configuration.")); status->setObjectName("semanticStatus"); status->setWordWrap(true); status->setTextFormat(Qt::PlainText); layout->addWidget(status);
     units = new QComboBox; units->setObjectName("semanticUnits"); layout->addWidget(units);
     graph = new RelationGraph; graph->setObjectName("realRelationGraph"); layout->addWidget(graph, 1);
@@ -42,6 +63,7 @@ SemanticPanel::SemanticPanel(QWidget *parent) : QWidget(parent) {
     connect(units, &QComboBox::currentIndexChanged, this, &SemanticPanel::renderUnit);
     connect(relationType, &QComboBox::currentIndexChanged, this, &SemanticPanel::renderRelations);
     connect(buildConfiguration, &QComboBox::currentIndexChanged, this, [this] { if (!root.isEmpty() && !isBusy()) emit refreshRequested(); });
+    connect(frameworkChoices, &QComboBox::activated, this, [this] { if (!isBusy()) emit refreshRequested(); });
     connect(targetFramework, &QLineEdit::editingFinished, this, [this] {
         if (root.isEmpty() || isBusy() || !selectedEntries.contains("c#")) return;
         if (targetFramework->text().trimmed() != languageSnapshots.value("c#").value("state").toObject().value("framework").toString()) emit refreshRequested();
@@ -93,21 +115,30 @@ SemanticPanel::SemanticPanel(QWidget *parent) : QWidget(parent) {
     });
     connect(&process, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this, [this](int code, QProcess::ExitStatus exitStatus) {
         if (stopping) return;
-        if (command == "index") { loadCache(false); return; }
+        if (command == "index") { launch("export"); return; }
         if (code == 0 && exitStatus == QProcess::NormalExit) {
             QJsonParseError error; const auto doc = QJsonDocument::fromJson(output, &error);
             if (error.error == QJsonParseError::NoError && doc.object().value("ok").toBool()) {
-                languageSnapshots[workerLanguage] = doc.object();
-                if (!refreshAfterLoad && doc.object().value("state").toObject().value("last_status") == "ok") {
+                auto snapshotData = doc.object();
+                auto analysisState = snapshotData.value("state").toObject();
+                QString profileKey = selectedEntries.value(workerLanguage).key();
+                if (isCSharp()) profileKey += QChar(0x1f) + buildConfiguration->currentText() + QChar(0x1f) + targetFramework->text().trimmed();
+                if (analysisState.value("last_status") == "ok") analysisState["display_profile"] = profileKey;
+                else {
+                    const auto previous = languageSnapshots.value(workerLanguage);
+                    snapshotData["units"] = previous.value("state").toObject().value("display_profile").toString() == profileKey ? previous.value("units").toArray() : QJsonArray();
+                    analysisState["display_profile"] = profileKey;
+                }
+                snapshotData["state"] = analysisState;
+                languageSnapshots[workerLanguage] = snapshotData;
+                if (doc.object().value("state").toObject().value("last_status") == "ok") {
                     UnifiedGraphStore store(root);
-                    if (!store.saveLanguage(workerLanguage, doc.object())) diagnostics->appendPlainText(UiLanguage::text("Could not save the shared graph database: ") + store.error);
+                    if (!store.saveLanguage(workerLanguage, snapshotData)) diagnostics->appendPlainText(UiLanguage::text("Could not save the shared graph database: ") + store.error);
                     else languageSnapshots[workerLanguage] = store.load().value(workerLanguage);
                 }
                 render();
             } else diagnostics->appendPlainText(UiLanguage::text("Invalid analysis results: ") + error.errorString());
         } else diagnostics->appendPlainText(UiLanguage::text("Could not read analysis results: ") + QString::fromUtf8(output));
-        if (refreshAfterLoad && !cancelled) { refreshAfterLoad = false; refreshIndex(); return; }
-        refreshAfterLoad = false;
         if (cancelled) { pendingLanguages.clear(); setStatus(UiLanguage::text("Cancelled. Previous analysis results retained.")); cancelled = false; }
         beginNextLanguage();
     });
@@ -116,31 +147,73 @@ SemanticPanel::SemanticPanel(QWidget *parent) : QWidget(parent) {
 SemanticPanel::~SemanticPanel() { stop(); }
 bool SemanticPanel::isBusy() const { return working || process.state() != QProcess::NotRunning; }
 void SemanticPanel::stop() {
-    stopping = true; refreshAfterLoad = false; pendingLanguages.clear(); working = false;
+    stopping = true; pendingLanguages.clear(); working = false;
     if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(1500); }
     stopping = false;
 }
 bool SemanticPanel::isCSharp() const { return workerLanguage == "c#"; }
 void SemanticPanel::updateControls(bool busy) {
-    const bool cs = selectedEntries.contains("c#"); buildConfiguration->setVisible(cs); targetFramework->setVisible(cs); buildConfiguration->setEnabled(!busy); targetFramework->setEnabled(!busy);
+    for (auto *picker : profileControls) picker->setEnabled(!busy && picker->count() > 1);
+    const bool cs = selectedEntries.contains("c#"); buildConfiguration->setVisible(cs); frameworkChoices->setVisible(cs); buildConfiguration->setEnabled(!busy); frameworkChoices->setEnabled(!busy);
 }
-AnalysisEntry SemanticPanel::selectEntry(const QList<AnalysisEntry> &entries, const QString &language) {
-    if (entries.size() == 1) return entries.first();
-    QDialog dialog(this); dialog.setObjectName("analysisProjectDialog"); dialog.setWindowTitle(UiLanguage::text("vividcode - Select %1 Project").arg(languageName(language))); dialog.resize(600, 320);
-    auto *layout = new QVBoxLayout(&dialog); layout->addWidget(new QLabel(UiLanguage::text("Multiple %1 project entries found. Select the project to analyze:").arg(languageName(language))));
-    auto *list = new QListWidget; list->setObjectName("analysisProjectList");
-    for (int index = 0; index < entries.size(); ++index) { auto *item = new QListWidgetItem(entries[index].label, list); item->setData(Qt::UserRole, index); item->setToolTip(entries[index].path); }
-    layout->addWidget(list); auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel); buttons->button(QDialogButtonBox::Cancel)->setText(UiLanguage::text("Cancel")); layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); connect(list, &QListWidget::itemClicked, &dialog, &QDialog::accept); connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
-    if (dialog.exec() != QDialog::Accepted || !list->currentItem()) return {};
-    return entries[list->currentItem()->data(Qt::UserRole).toInt()];
+void SemanticPanel::configureProfiles(const QList<AnalysisEntry> &entries) {
+    profiles.clear();
+    for (const auto &entry : entries) profiles[entry.language].append(entry);
+    QSettings settings(VividCode::sharedHome() + "/analysis-projects.ini", QSettings::IniFormat);
+    const QString prefix = root.isEmpty() ? QString() : VividCode::projectCacheKey(root) + "/profile/";
+    for (auto it = profileControls.begin(); it != profileControls.end(); ++it) {
+        const QString lang = it.key();
+        auto *picker = it.value();
+        const QSignalBlocker block(picker);
+        picker->clear();
+        const auto choices = profiles.value(lang);
+        auto *form = qobject_cast<QFormLayout *>(layout()->itemAt(0)->layout());
+        form->setRowVisible(picker, !choices.isEmpty());
+        if (choices.isEmpty()) { selectedEntries.remove(lang); continue; }
+        const QString saved = settings.value(prefix + lang).toString();
+        const bool explicitlyImported = !selectedEntries.contains(lang) && !importedConfiguration.isEmpty() &&
+            std::any_of(choices.cbegin(), choices.cend(), [&](const AnalysisEntry &e){ return e.path == importedConfiguration; });
+        const QString preferred = explicitlyImported ? QString() : selectedEntries.contains(lang) ? selectedEntries.value(lang).key() : saved;
+        for (const auto &entry : choices) picker->addItem(entry.label, entry.key());
+        int index = picker->findData(preferred);
+        if (index < 0 && !importedConfiguration.isEmpty()) {
+            for (int i = 0; i < choices.size(); ++i)
+                if (choices[i].path == importedConfiguration) { index = i; break; }
+        }
+        picker->setCurrentIndex(qMax(index, 0));
+        selectedEntries[lang] = choices.at(picker->currentIndex());
+        if (explicitlyImported) settings.setValue(prefix + lang, selectedEntries[lang].key());
+    }
 }
-void SemanticPanel::setProject(const QString &path, const QStringList &sources, bool scanComplete) {
+
+bool SemanticPanel::allowProjectTools() {
+    QSettings settings(VividCode::sharedHome() + "/analysis-projects.ini", QSettings::IniFormat);
+    const QString key = VividCode::projectCacheKey(root) + "/allowTools";
+    if (!settings.contains(key)) {
+        const auto answer = QMessageBox::question(this, UiLanguage::text("Project tool permission"),
+            UiLanguage::text("Allow MSBuild to read the active configuration for this project? Project-defined tasks may run. Your choice will be saved for this folder.") + "\n" + QDir::toNativeSeparators(root),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        settings.setValue(key, answer == QMessageBox::Yes);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            diagnostics->appendPlainText(UiLanguage::text("Could not save project permission."));
+            return false;
+        }
+    }
+    return settings.value(key).toBool();
+}
+void SemanticPanel::setProject(const QString &path, const QStringList &sources, bool scanComplete, const QStringList &descriptors) {
     pendingFileFocus.clear();
     const bool changed = root != path; stop(); root = path; compilation.clear(); selectedSymbol.clear(); symbolFilesMode = false; diagnostics->clear();
-    if (changed || !sources.isEmpty()) knownSources = sources;
+    knownSources = sources;
+    knownDescriptors = descriptors;
+    lastScanComplete = scanComplete;
+    if (changed || !QFileInfo::exists(importedConfiguration)) {
+        importedConfiguration.clear();
+        importedDatabase = false;
+    }
     if (changed) { selectedEntries.clear(); languageSnapshots.clear(); }
-    if (root.isEmpty()) { selectedEntries.clear(); languageSnapshots.clear(); render(); updateControls(false); return; }
+    if (root.isEmpty()) { configureProfiles({}); selectedEntries.clear(); languageSnapshots.clear(); render(); updateControls(false); return; }
     if (changed) {
         UnifiedGraphStore store(root); languageSnapshots = store.load(); const auto cs = stateAt(root, "c#");
         const QSignalBlocker cb(buildConfiguration), fb(targetFramework); buildConfiguration->setCurrentText(cs.value("configuration").toString("Debug")); targetFramework->setText(cs.value("framework").toString());
@@ -150,29 +223,67 @@ void SemanticPanel::setProject(const QString &path, const QStringList &sources, 
         setStatus(UiLanguage::text("File scan reached its limit. Analysis skipped; previous successful cache retained. Adjust the global limit with vividcode -c or use -sg with care."));
         emit settled(); return;
     }
-    QMap<QString,QList<AnalysisEntry>> grouped;
-    for (const auto &entry : detectAnalysisEntries(root, knownSources)) grouped[entry.language].append(entry);
-    bool cancelledSelection = false;
-    for (auto it = selectedEntries.begin(); it != selectedEntries.end();) {
-        const bool discoveredConfiguration = it.value().path.isEmpty() && grouped.contains(it.key()) && !grouped.value(it.key()).first().path.isEmpty();
-        if (!grouped.contains(it.key()) || discoveredConfiguration || (!it.value().path.isEmpty() && !QFileInfo::exists(it.value().path))) it = selectedEntries.erase(it); else ++it;
+    const auto previousManaged = selectedEntries.value("c#").path;
+    configureProfiles(detectAnalysisEntries(root, knownSources, importedConfiguration, importedDatabase, knownDescriptors));
+    if (selectedEntries.contains("c#")) {
+        const QFileInfo input(selectedEntries.value("c#").path);
+        const auto state = stateAt(root, "c#");
+        const bool restore = changed || input.absoluteFilePath() != previousManaged;
+        const QString config = restore ? state.value("configuration").toString("Debug") + "|" + state.value("platform").toString("Any CPU") : buildConfiguration->currentText();
+        const QString framework = restore ? state.value("framework").toString() : targetFramework->text();
+        const QSignalBlocker block(buildConfiguration), fb(frameworkChoices), editBlock(targetFramework);
+        auto combinations = nativeVariants(input);
+        QStringList projects;
+        if (input.suffix().compare("sln", Qt::CaseInsensitive) == 0) {
+            QFile sln(input.absoluteFilePath());
+            if (sln.open(QIODevice::ReadOnly)) {
+                const QRegularExpression member(R"re(^\s*Project\("[^"]+"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+\.csproj)")re", QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+                const QString contents = QString::fromUtf8(sln.readAll());
+                auto matches = member.globalMatch(contents);
+                while (matches.hasNext()) projects << input.dir().filePath(QDir::fromNativeSeparators(matches.next().captured(1)));
+            }
+        } else if (input.isFile()) projects << input.absoluteFilePath();
+        QStringList frameworks;
+        for (const auto &project : projects) {
+            frameworks << managedValues(QFileInfo(project), {"TargetFramework", "TargetFrameworks"});
+            if (input.suffix().compare("csproj", Qt::CaseInsensitive) == 0) {
+                auto configs = managedValues(input, {"Configurations"});
+                auto platforms = managedValues(input, {"Platforms"});
+                if (configs.isEmpty()) configs = {"Debug", "Release"};
+                if (platforms.isEmpty()) platforms << "AnyCPU";
+                for (const auto &name : configs) for (const auto &platform : platforms) combinations << name + "|" + platform;
+            }
+        }
+        if (combinations.isEmpty()) combinations = {"Debug|AnyCPU", "Release|AnyCPU"};
+        combinations.removeDuplicates();
+        buildConfiguration->clear(); buildConfiguration->addItems(combinations);
+        if (combinations.contains(config)) buildConfiguration->setCurrentText(config);
+        frameworks.removeDuplicates(); frameworkChoices->clear(); frameworkChoices->addItem(""); frameworkChoices->addItems(frameworks);
+        targetFramework->setText(framework);
     }
-    for (auto it = grouped.begin(); it != grouped.end(); ++it) {
-        if (!selectedEntries.contains(it.key())) { const auto chosen = selectEntry(it.value(), it.key()); if (chosen.language.isEmpty()) { cancelledSelection = true; continue; } selectedEntries[it.key()] = chosen; }
-        if (!selectedEntries.value(it.key()).path.isEmpty()) pendingLanguages.append(it.key());
+    for (const auto &entry : selectedEntries) {
+        if (entry.path.isEmpty()) continue;
+        if ((entry.nativeProject() || entry.language == "c#") && !allowProjectTools()) {
+            diagnostics->appendPlainText(languageName(entry.language) + " · " + UiLanguage::text("Project tool permission declined. Change it in the context menu."));
+            continue;
+        }
+        pendingLanguages << entry.language;
     }
     render(); updateControls(!pendingLanguages.isEmpty());
+    QStringList missing;
+    for (const auto &entry : selectedEntries)
+        if (entry.path.isEmpty()) missing << entry.label;
+    if (!missing.isEmpty()) diagnostics->appendPlainText(missing.join("\n"));
     if (pendingLanguages.isEmpty()) {
         const bool unity = QDir(root + "/Assets").exists() && QFileInfo::exists(root + "/ProjectSettings/ProjectVersion.txt");
-        setStatus(cancelledSelection ? UiLanguage::text("Project selection cancelled. Right-click to refresh and select again.") : grouped.isEmpty() ? UiLanguage::text("Only file browsing is supported for this language. Right-click a file to view source.") : unity ? UiLanguage::text("Unity project detected. Regenerate .sln / .csproj in Unity, wait for script compilation, then press F5. You can also right-click to import project configuration.") : UiLanguage::text("Language detected, but no analyzable project configuration found. Right-click to import .sln / .csproj or compile_commands.json.")); emit settled(); return;
+        setStatus(selectedEntries.isEmpty() ? UiLanguage::text("Only file browsing is supported for this language. Right-click a file to view source.") : unity ? UiLanguage::text("Unity project detected. Regenerate .sln / .csproj in Unity, wait for script compilation, then press F5. You can also right-click to import project configuration.") : missing.join(", ")); emit settled(); return;
     }
     working = true; beginNextLanguage();
 }
 void SemanticPanel::beginNextLanguage() {
     if (pendingLanguages.isEmpty()) { working = false; updateControls(false); emit settled(); return; }
     working = true; workerLanguage = pendingLanguages.takeFirst(); compilation = selectedEntries.value(workerLanguage).path;
-    const auto state = stateAt(root, workerLanguage); const QString previous = state.value(workerLanguage == "java" || workerLanguage == "python" || workerLanguage == "javascript" ? "project_root" : isCSharp() ? "project_file" : "compile_commands").toString();
-    if (!previous.isEmpty() && QFileInfo(previous).absoluteFilePath() == compilation) { loadCache(true); return; } refreshIndex();
+    refreshIndex();
 }
 void SemanticPanel::refreshIndex() {
     if (compilation.isEmpty()) { beginNextLanguage(); return; }
@@ -180,30 +291,72 @@ void SemanticPanel::refreshIndex() {
     cancelled = false; launch("index", compilation);
 }
 void SemanticPanel::importDatabase(const QString &path) {
-    if (root.isEmpty()) return; stop(); selectedEntries["c++"] = {"c++", QFileInfo(path).absoluteFilePath(), UiLanguage::text("C++ project")}; workerLanguage = "c++"; compilation = selectedEntries.value(workerLanguage).path; working = true; updateControls(true); refreshIndex();
+    if (root.isEmpty()) return;
+    importedConfiguration = QFileInfo(path).absoluteFilePath();
+    selectedEntries.remove("c++");
+    importedDatabase = true;
+    setProject(root, knownSources, lastScanComplete, knownDescriptors);
 }
-void SemanticPanel::importCSharpProject(const QString &path, const QString &configuration, const QString &framework) {
-    if (root.isEmpty()) return; stop(); selectedEntries["c#"] = {"c#", QFileInfo(path).absoluteFilePath(), UiLanguage::text("C# project")};
-    { const QSignalBlocker cb(buildConfiguration), fb(targetFramework); buildConfiguration->setCurrentText(configuration); targetFramework->setText(framework); }
-    workerLanguage = "c#"; compilation = selectedEntries.value(workerLanguage).path; working = true; updateControls(true); refreshIndex();
+void SemanticPanel::importConfiguration(const QString &path) {
+    const QFileInfo file(path);
+    if (root.isEmpty() || !file.isFile() || file.isSymLink() || file.isJunction()) return;
+    const bool solution = file.suffix().compare("sln", Qt::CaseInsensitive) == 0;
+    if (!solution && projectLanguage(file).isEmpty()) {
+        if (file.suffix().compare("json", Qt::CaseInsensitive) == 0) {
+            QFile json(path);
+            if (json.open(QIODevice::ReadOnly)) {
+                const auto entries = QJsonDocument::fromJson(json.readAll()).array();
+                if (!entries.isEmpty()) {
+                    const auto first = entries.first().toObject();
+                    if (first.value("file").isString() && first.value("directory").isString() &&
+                        (first.value("command").isString() || first.value("arguments").isArray())) {
+                        importDatabase(path);
+                        return;
+                    }
+                }
+            }
+        }
+        setStatus(UiLanguage::text("Unrecognized project configuration: ") + file.fileName());
+        return;
+    }
+    const QString relative = QDir(QFileInfo(root).canonicalFilePath()).relativeFilePath(file.canonicalFilePath());
+    if (file.fileName().compare("compile_commands.json", Qt::CaseInsensitive) != 0 &&
+        (relative.startsWith("../") || QDir::isAbsolutePath(relative))) {
+        setStatus(UiLanguage::text("Open the folder containing this project first."));
+        return;
+    }
+    importedConfiguration = file.absoluteFilePath();
+    for (const auto &lang : projectLanguages(file)) selectedEntries.remove(lang);
+    importedDatabase = false;
+    setProject(root, knownSources, lastScanComplete, knownDescriptors);
 }
 void SemanticPanel::chooseConfiguration() {
-    const QString path = QFileDialog::getOpenFileName(this, UiLanguage::text("Select Project Configuration"), root, UiLanguage::text("Project configuration (*.sln *.csproj compile_commands.json);;All files (*)")); if (path.isEmpty()) return;
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == "sln" || suffix == "csproj") importCSharpProject(path, buildConfiguration->currentText(), targetFramework->text().trimmed()); else importDatabase(path);
+    const QString path = QFileDialog::getOpenFileName(this, UiLanguage::text("Select Project Configuration"), root, UiLanguage::text("Project configuration (*.sln *.vcxproj *.csproj *.pyproj *.esproj *.njsproj compile_commands.json pyproject.toml tsconfig.json jsconfig.json vividcode.java.json);;All files (*)"));
+    if (!path.isEmpty()) importConfiguration(path);
 }
 void SemanticPanel::addContextActions(QMenu *menu) {
     auto *environment = menu->addAction(UiLanguage::text("Analysis Environment...")); environment->setObjectName("analysisEnvironmentAction");
     environment->setEnabled(!isBusy()); connect(environment, &QAction::triggered, this, &SemanticPanel::chooseEnvironment);
     menu->addSeparator(); auto *configure = menu->addAction(UiLanguage::text("Import Project Configuration...")); configure->setEnabled(!root.isEmpty() && !isBusy()); connect(configure, &QAction::triggered, this, &SemanticPanel::chooseConfiguration);
-    auto *choose = menu->addAction(UiLanguage::text("Select Analysis Project...")); choose->setEnabled(!root.isEmpty() && !isBusy()); connect(choose, &QAction::triggered, this, [this] { selectedEntries.clear(); emit refreshRequested(); });
-    auto *cancel = menu->addAction(UiLanguage::text("Cancel Analysis")); cancel->setObjectName("cancelAnalysisAction"); cancel->setEnabled(isBusy()); connect(cancel, &QAction::triggered, this, [this] { cancelled = true; pendingLanguages.clear(); refreshAfterLoad = false; process.kill(); });
+    if (!root.isEmpty()) {
+        auto *permission = menu->addAction(UiLanguage::text("Change project tool permission…"));
+        permission->setEnabled(!isBusy());
+        connect(permission, &QAction::triggered, this, [this] {
+            QSettings settings(VividCode::sharedHome() + "/analysis-projects.ini", QSettings::IniFormat);
+            settings.remove(VividCode::projectCacheKey(root) + "/allowTools");
+            settings.sync();
+            emit refreshRequested();
+        });
+    }
+    auto *cancel = menu->addAction(UiLanguage::text("Cancel Analysis")); cancel->setObjectName("cancelAnalysisAction"); cancel->setEnabled(isBusy()); connect(cancel, &QAction::triggered, this, [this] { cancelled = true; pendingLanguages.clear(); process.kill(); });
 }
-void SemanticPanel::loadCache(bool refresh) { refreshAfterLoad = refresh; launch("export"); }
 void SemanticPanel::launch(const QString &action, const QString &database) {
     if (process.state() != QProcess::NotRunning) return; command = action; output.clear(); QStringList args;
     auto env = QProcessEnvironment::systemEnvironment(); env.remove("NODE_OPTIONS"); env.remove("NODE_PATH");
     try {
+    env.remove("VIVIDCODE_ANALYSIS_PROFILE");
+    if (workerLanguage == "java" || workerLanguage == "javascript" || workerLanguage == "python")
+        env.insert("VIVIDCODE_ANALYSIS_PROFILE", selectedEntries.value(workerLanguage).path);
     if (workerLanguage == "java") {
         args = {"--java-analyzer", action, "--project", root};
         process.setProgram(VividCode::sharedRuntime() + "/vividcode.exe");
@@ -220,7 +373,7 @@ void SemanticPanel::launch(const QString &action, const QString &database) {
         if (action == "index" && VividCode::probeExecutable(dotnet, {"--list-sdks"}).isEmpty()) throw std::runtime_error("C# analysis requires a local .NET SDK. Install the SDK/workloads required by the project.");
         const QString analyzer = VividCode::sharedRuntime() + "/csharp-analyzer/vividcode-csharp.dll";
         if (!QFileInfo::exists(analyzer)) throw std::runtime_error("C# analyzer is not installed. Select csharp during installation; other language components are not required.");
-        args = {analyzer, action, "--project", root}; if (!database.isEmpty()) args << "--project-file" << database << "--configuration" << buildConfiguration->currentText();
+        args = {analyzer, action, "--project", root}; if (!database.isEmpty()) args << "--project-file" << database << "--configuration" << buildConfiguration->currentText().section('|', 0, 0) << "--platform" << buildConfiguration->currentText().section('|', 1, 1);
         if (!database.isEmpty() && !targetFramework->text().trimmed().isEmpty()) args << "--framework" << targetFramework->text().trimmed(); process.setProgram(dotnet);
         env.insert("DOTNET_HOST_PATH", dotnet); env.insert("DOTNET_ROOT", QFileInfo(dotnet).absolutePath());
     } else {
@@ -229,7 +382,11 @@ void SemanticPanel::launch(const QString &action, const QString &database) {
         const QString script = base + (python ? "/python_indexer.py" : "/analyzer.py");
         if (!QFileInfo::exists(script)) throw std::runtime_error((QStringLiteral("%1 analyzer is not installed. Select %2 during installation.").arg(languageName(workerLanguage), python ? "python" : "cpp")).toStdString());
         const auto py = VividCode::localPython(); args = py.prefix + QStringList{script, action, "--project", root};
-        if (!python && !database.isEmpty()) args << "--compile-commands" << database;
+        if (!python && !database.isEmpty()) {
+            const auto entry = selectedEntries.value(workerLanguage);
+            if (entry.nativeProject()) args << "--visual-project" << database << "--configuration" << entry.variant;
+            else args << "--compile-commands" << database;
+        }
         process.setProgram(py.program);
         if (!python && action == "index") {
             env.insert("VIVIDCODE_LIBCLANG", VividCode::localLibClang());
@@ -240,7 +397,7 @@ void SemanticPanel::launch(const QString &action, const QString &database) {
     } catch (const std::exception &error) {
         const QString message = languageName(workerLanguage) + UiLanguage::text(" is not available for analysis: ") + QString::fromUtf8(error.what()); diagnostics->appendPlainText(message);
         auto languageSnapshot = languageSnapshots.value(workerLanguage); auto state = languageSnapshot.value("state").toObject(); state["last_status"] = "unavailable"; state["message"] = message;
-        languageSnapshot["state"] = state; languageSnapshots[workerLanguage] = languageSnapshot; refreshAfterLoad = false; render(); beginNextLanguage(); return;
+        languageSnapshot["state"] = state; languageSnapshots[workerLanguage] = languageSnapshot; render(); beginNextLanguage(); return;
     }
     process.setArguments(args); process.setProcessEnvironment(env);
     updateControls(true); setStatus(languageName(workerLanguage) + (action == "index" ? UiLanguage::text(": checking project and dependency changes in the background...") : UiLanguage::text(": loading cached results, then checking for changes..."))); process.start();

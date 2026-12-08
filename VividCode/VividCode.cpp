@@ -240,7 +240,7 @@ bool VividCodeWindow::openProject(const QString &directory)
     const auto record = VividCode::recordIfInitialized(rootPath);
     if (!record.message.isEmpty())
         statusBar()->showMessage(statusBar()->currentMessage() + (record.ok ? " | " : UiLanguage::text(" | Record update failed: ")) + record.message);
-    semantic->setProject(rootPath, files, !result.truncated);
+    semantic->setProject(rootPath, files, !result.truncated, result.configurations);
     return true;
 }
 

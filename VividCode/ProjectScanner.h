@@ -1,5 +1,6 @@
 #pragma once
 #include <QDir>
+#include <QRegularExpression>
 #include <QFileInfo>
 #include <QSet>
 #include <QStringList>
@@ -11,6 +12,7 @@
 struct ScanResult
 {
     QStringList files; // 相对于项目根目录的路径
+    QStringList configurations;
     int skippedDirectories = 0;
     bool truncated = false;
     QString error;
@@ -26,6 +28,7 @@ inline ScanResult scanProject(const QString &root, const VividCode::ReadPolicy &
         "debug", "release", "node_modules", "vendor", "third_party", "_deps", "cmakefiles",
         "bin", "obj", "__pycache__", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".tox", ".idea",
         "dist", "target", ".gradle", ".mvn", "coverage", ".next", ".nuxt", ".cache", ".parcel-cache"};
+    static const QRegularExpression profileName(R"(^(?:tsconfig|jsconfig|vividcode\.java)(?:\..+)?\.json$)", QRegularExpression::CaseInsensitiveOption);
     ScanResult result;
     const bool unity = QDir(root + "/Assets").exists() && QFileInfo::exists(root + "/ProjectSettings/ProjectVersion.txt");
     const QSet<QString> unityGenerated{"library", "temp", "logs", "usersettings"};
@@ -49,6 +52,11 @@ inline ScanResult scanProject(const QString &root, const VividCode::ReadPolicy &
                     ++result.skippedDirectories;
                 else
                     pending.append(entry.absoluteFilePath());
+            } else if (entry.suffix().compare("sln", Qt::CaseInsensitive) == 0 ||
+                       entry.suffix().endsWith("proj", Qt::CaseInsensitive) ||
+                       QSet<QString>{"pyproject.toml", "compile_commands.json"}.contains(entry.fileName().toLower()) ||
+                       profileName.match(entry.fileName()).hasMatch()) {
+                result.configurations << base.relativeFilePath(entry.absoluteFilePath());
             } else if (extensions.contains(entry.suffix().toLower())) {
                 if (!policy.force && result.files.size() >= policy.maxFiles) { result.truncated = true; break; }
                 result.files.append(base.relativeFilePath(entry.absoluteFilePath()));
@@ -56,6 +64,7 @@ inline ScanResult scanProject(const QString &root, const VividCode::ReadPolicy &
         }
         if (result.truncated) break;
     }
+    result.configurations.sort(Qt::CaseInsensitive);
     std::sort(result.files.begin(), result.files.end());
     return result;
 }

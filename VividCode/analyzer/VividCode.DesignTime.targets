@@ -1,0 +1,12 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="VividCodeAnalysisInputs" DependsOnTargets="GetClCommandLines;GetProjectDirectories">
+    <ItemGroup>
+      <!-- A command line cannot be used as an MSBuild JSON item identity (FullPath). -->
+      <VividCodeGroup Include="compiler">
+        <Options>%(ClCommandLines.Identity)</Options>
+        <Sources>%(ClCommandLines.Files)</Sources>
+        <WorkingDir>%(ClCommandLines.WorkingDirectory)</WorkingDir>
+      </VividCodeGroup>
+    </ItemGroup>
+  </Target>
+</Project>

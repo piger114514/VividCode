@@ -65,9 +65,12 @@ struct Inputs { QJsonObject hashes; QStringList sources, options; };
 Inputs inputs(const QString &root) {
     Inputs result;
     const auto policy = VividCode::readPolicy(root);
-    const QString configPath = root + "/vividcode.java.json";
-    const auto config = readJson(configPath, true);
-    if (QFileInfo::exists(configPath)) {
+    const QString profile = qEnvironmentVariable("VIVIDCODE_ANALYSIS_PROFILE", root + "/vividcode.java.json");
+    const bool sourceOnly = QDir::cleanPath(profile) == root;
+    const QString configPath = QDir::cleanPath(profile);
+    if (!sourceOnly && !configPath.startsWith(root + '/', Qt::CaseInsensitive)) fail(QStringLiteral("Java configuration is outside the project."));
+    const auto config = sourceOnly ? QJsonObject() : readJson(configPath, true);
+    if (!sourceOnly && QFileInfo::exists(configPath)) {
         if (config.value("schema").toInt() != 1) fail(QStringLiteral("vividcode.java.json requires schema: 1."));
         const QSet<QString> allowed{"schema", "sourceRoots", "classpath", "modulePath", "release"};
         for (auto it = config.begin(); it != config.end(); ++it) if (!allowed.contains(it.key())) fail(QStringLiteral("Unknown Java setting: ") + it.key());
@@ -79,7 +82,7 @@ Inputs inputs(const QString &root) {
         if (!config.value(key).isArray()) fail(key + QStringLiteral(" must be an array of paths."));
         for (const auto &v : config.value(key).toArray()) {
             if (!v.isString() || v.toString().trimmed().isEmpty()) fail(key + QStringLiteral(" contains an empty path or non-string value."));
-            const QString path = QDir::cleanPath(QDir(root).absoluteFilePath(v.toString())); plain(path);
+            const QString path = QDir::cleanPath(QFileInfo(configPath).dir().absoluteFilePath(v.toString())); plain(path);
             if (!QFileInfo::exists(path)) fail(QStringLiteral("Java configuration path does not exist: ") + path);
             values.append(path);
         }
@@ -87,7 +90,7 @@ Inputs inputs(const QString &root) {
     };
     QStringList sourceRoots = paths("sourceRoots");
     if (sourceRoots.isEmpty() && config.contains("sourceRoots")) fail(QStringLiteral("sourceRoots cannot be empty."));
-    if (sourceRoots.isEmpty()) sourceRoots.append(root);
+    if (sourceRoots.isEmpty()) sourceRoots.append(sourceOnly ? root : QFileInfo(configPath).absolutePath());
     for (const auto &path : sourceRoots) if (!QFileInfo(path).isDir() || (path.compare(root, Qt::CaseInsensitive) && !path.startsWith(root + '/', Qt::CaseInsensitive))) fail(QStringLiteral("Source roots must be directories within the project: ") + path);
     const QSet<QString> excluded{".git", ".vs", ".codegraph", ".codemap", ".vividcode", "build", "out", "x64", "x86", "debug", "release", "node_modules", "vendor", "third_party", "_deps", "cmakefiles", "bin", "obj", "__pycache__", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".tox", ".idea", "dist", "target", ".gradle", ".mvn", "coverage", ".next", ".nuxt", ".cache", ".parcel-cache"};
     QStringList pending{root}; qint64 visited=0; QSet<QString> found;
@@ -183,7 +186,8 @@ int indexProject(Layout where) {
         const QString java=VividCode::localJava(),script=VividCode::sharedRuntime()+"/java-analyzer/VividCodeJava.java";plain(script);
         const QString home=QFileInfo(java).absolutePath()+"/..";
         const auto policy=VividCode::readPolicy(where.root);
-        const QString signature="java-native-1:"+QString::number(policy.maxFiles)+':'+QString::number(policy.force)+':'+digestFile(QCoreApplication::applicationFilePath())+':'+java+':'+digestFile(java)+':'+digestFile(home+"/release")+':'+digestFile(home+"/lib/modules")+':'+digestFile(script);
+        state["analysis_profile"] = qEnvironmentVariable("VIVIDCODE_ANALYSIS_PROFILE", where.root + "/vividcode.java.json");
+        const QString signature=state["analysis_profile"].toString()+":java-native-1:"+QString::number(policy.maxFiles)+':'+QString::number(policy.force)+':'+digestFile(QCoreApplication::applicationFilePath())+':'+java+':'+digestFile(java)+':'+digestFile(home+"/release")+':'+digestFile(home+"/lib/modules")+':'+digestFile(script);
         const auto current=inputs(where.root);auto payload=readJson(where.cache+"/index.json",true);
         const bool reused=payload.value("version")==signature&&payload.value("inventory")==current.hashes;
         emitJson({{"type","progress"},{"current",0},{"total",current.sources.size()},{"file",QStringLiteral("Check the JDK, source code and explicitly configured dependencies")}});

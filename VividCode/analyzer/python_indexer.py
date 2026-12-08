@@ -7,6 +7,7 @@ import argparse
 import ast
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tokenize
@@ -335,7 +336,7 @@ class Facts(ast.NodeVisitor):
 
 
 class Resolver:
-    def __init__(self, facts):
+    def __init__(self, facts, source_prefix=Path('.')):
         self.facts = facts
         self.symbols = {s['id']: s for f in facts.values() for s in f['symbols']}
         self.scopes = {k: v for f in facts.values() for k, v in f['scopes'].items()}
@@ -343,7 +344,7 @@ class Resolver:
         self.module_names = {}
         # Conventional root/src source roots; ambiguous matches stay unresolved.
         for file, fact in facts.items():
-            path = Path(file)
+            path = Path(file).relative_to(source_prefix)
             parts = list(path.with_suffix('').parts)
             if parts[-1].lower() == '__init__':
                 parts.pop()
@@ -581,7 +582,13 @@ def index_project(project):
             policy = read_policy(root)
             signature = VERSION + ':' + file_hash(Path(__file__)) + ':' + json.dumps(policy, sort_keys=True)
             old_facts = old.get('facts', {}) if old.get('version') == signature and old.get('parser') == state['parser'] else {}
-            paths = scan(root, policy)
+            profile = Path(os.environ.get('VIVIDCODE_ANALYSIS_PROFILE') or root)
+            reject_links(profile)
+            source_root = profile if profile.is_dir() else profile.parent
+            if not profile.exists() or not source_root.resolve().is_relative_to(root):
+                raise ValueError('Invalid Python source scope: ' + str(profile))
+            state['analysis_profile'] = str(profile)
+            paths = scan(source_root, policy)
             facts, hashes, reused = {}, {}, 0
             for n, path in enumerate(paths):
                 relative = path.relative_to(root).as_posix()
@@ -597,8 +604,8 @@ def index_project(project):
                     except SyntaxError as exc:
                         raise ValueError(f'{relative}:{exc.lineno}:{exc.offset} · {exc.msg}') from exc
                     facts[relative] = Facts(relative, text).result(tree)
-            units, unresolved = Resolver(facts).units()
-            if read_policy(root) != policy or scan(root, policy) != paths or any(file_hash(root / file) != value for file, value in hashes.items()):
+            units, unresolved = Resolver(facts, source_root.relative_to(root)).units()
+            if read_policy(root) != policy or scan(source_root, policy) != paths or any(file_hash(root / file) != value for file, value in hashes.items()):
                 raise ValueError('Source changed during analysis. Press F5 to retry; previous results retained.')
             state.update(last_status='ok', total=len(paths), indexed=len(paths) - reused, reused=reused, unresolved=unresolved,
                          analysis='static', message='Python static analysis searches the project root and src. Instance/decorator calls are possible calls; dynamic/external targets are unresolved. Lambdas/comprehensions have separate scopes. Project code is not executed.')

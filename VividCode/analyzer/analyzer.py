@@ -17,7 +17,7 @@ import time
 
 VERSION = '2.0.1'
 SCHEMA = 2
-SOURCE_EXTS = {'.cc', '.cpp', '.cxx', '.c++'}
+SOURCE_EXTS = {'.c', '.cc', '.cpp', '.cxx', '.c++'}
 
 
 def emit(**data):
@@ -295,18 +295,26 @@ def parse_unit(root, record, lib):
         lib.lib.clang_disposeIndex(index)
 
 
-def index_project(project, compilation):
+def index_project(project, compilation=None, visual_project=None, configuration=None):
     root, sem = layout(project)
     with lifecycle_lock(root):
         # Revalidate after acquiring the lifecycle lock; -d may have just finished.
         root, sem = layout(root)
         sem.mkdir(parents=True, exist_ok=True)
         atomic_json(sem / 'project.json', {'app': 'vividcode', 'schema': 1, 'projectRoot': root.as_posix()})
-        compilation = str(Path(compilation).resolve())
+        compilation = str(sem / "msbuild-commands.json" if visual_project else Path(compilation).resolve())
         state = {'compile_commands': compilation, 'last_status': 'running', 'schema': SCHEMA, 'language': 'c++'}
         atomic_json(sem / 'config.json', state)
         db = None
         try:
+            if visual_project:
+                from msbuild_inputs import generate_database
+                entry = Path(visual_project).resolve()
+                if not entry.is_relative_to(root) or entry.suffix.lower() not in {'.vcxproj', '.sln'}:
+                    raise ValueError('Select a Visual C++ project within the project root.')
+                state.update(visual_project=str(entry), configuration=configuration)
+                emit(type='progress', current=0, total=0, file='MSBuild · ' + configuration)
+                generate_database(root, entry, configuration, Path(compilation))
             records = commands(compilation)
             if not records:
                 raise ValueError('No C++ source files in the compilation database.')
@@ -380,12 +388,14 @@ def main():
     parser.add_argument('command', choices=['index', 'export'])
     parser.add_argument('--project', required=True)
     parser.add_argument('--compile-commands')
+    parser.add_argument('--visual-project')
+    parser.add_argument('--configuration')
     args = parser.parse_args()
     try:
         if args.command == 'index':
-            if not args.compile_commands:
+            if not args.compile_commands and not (args.visual_project and args.configuration):
                 raise ValueError('Provide --compile-commands.')
-            return index_project(args.project, args.compile_commands)
+            return index_project(args.project, args.compile_commands, args.visual_project, args.configuration)
         root, _ = layout(args.project)
         with lifecycle_lock(root):
             emit(**export_project(args.project))

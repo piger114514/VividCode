@@ -47,7 +47,7 @@ Languages 可选 cpp/csharp/python/javascript/java，是本次安装的完整列
 
 | 解析组件 | 本机要求 |
 | --- | --- |
-| cpp | Python 3.12+ x64、LLVM/libclang、内置头文件、真实 compile_commands.json 与项目依赖 |
+| cpp | Python 3.12+ x64、LLVM/libclang、内置头文件，以及现有编译数据库或 Visual Studio C++ Build Tools 和项目依赖 |
 | csharp | .NET SDK、目标工程工作负载/引用；Unity 需实际生成工程与 DLL |
 | python | Python 3.12+ x64（含 sqlite3） |
 | javascript | Node.js 22/24 x64；TypeScript 5.9.3 随所选组件提供 |
@@ -68,7 +68,7 @@ vividcode -d     # 删除当前项目生成目录和集中缓存，先关闭查�
 vividcode -help
 ```
 
--g 生成 .vividcode/vividcode-viewer.exe 小启动器、project.json 和 records 中的 index.json。双击启动器打开该项目；各项目共用 %LOCALAPPDATA%/vividcode/runtime。更新共享安装后已有启动器直接调用新版。
+-g 会在扫描范围内读取 .sln 的项目清单，将发现的工程入口写入 project.json，并在终端列出解决方案。它生成 .vividcode/vividcode-viewer.exe 小启动器、project.json 和 records 中的 index.json。双击启动器打开该项目；各项目共用 %LOCALAPPDATA%/vividcode/runtime。更新共享安装后已有启动器直接调用新版。
 
 记录包含路径、大小、SHA-256，不是源码备份。源码变化时 -g 或已初始化项目打开/F5 创建新记录，内容不变不重复。-n 不改人工 Document 文档或语义索引，-d 保留共享程序及其它项目。
 
@@ -83,7 +83,9 @@ vividcode -help
 4. 关系图默认按类/文件依赖从左到右分层，循环依赖组在同一层标记，无关联区域分开摆放。单击节点突出直接相关的节点/连线，单击连线突出两端，空白处取消高亮；选中不移动节点。滚轮 5%–300% 缩放，空白处平移，拖动节点。缩放只改变比例，文件/类默认缩略；右键“显示状态 → 显示详情”或双击缩略节点才展开，右键“显示缩略”收起。“适应画布”保留展开状态。右键“全部简化”将全部已加载分组设为缩略，保持当前缩放比例，之后可单独展开。所有箭头从被引用者右侧指向引用者左侧，例如 A 调用 B 时显示 B → A。布局尚不保存，展开/筛选/刷新可能重新排列。
 5. 保存源码后 F5/右键刷新。打开先显示成功缓存再后台检查，取消/失败保留旧图，右键可取消、导入配置、重选入口、适应画布。
 
-C++ 自动查找已导入数据库或根目录/build 的 compile_commands.json，缺配置时右键导入，不猜编译参数。C# 只查根层 .sln/.csproj，同语言多个入口列表选择；配置/目标框架改变后自动刷新。Python、JS/TS、Java 根据源码自动加入队列。Java 配置读取根目录 vividcode.java.json，见 [Java 语义索引](../Document/Java语义索引.md)。
+打开目录和右键导入共用工程识别逻辑。VividCode 读取 .sln 的项目清单，并结合当前目录树扫描到的源码安排各语言分析。混合解决方案中的 .csproj 交给 C#，.vcxproj 标记为 C++，.pyproj 标记为 Python，.esproj 和 .njsproj 标记为 JS/TS。Java 可由 .java 源码或根目录 vividcode.java.json 识别。某一语言缺配置时，其他已有配置的语言继续分析。
+
+关系视图为每种语言显示当前配置。切换下拉选项会重新分析，查看器记住各工程的选择。C++ 可以使用已有编译数据库，也可以直接选择 .sln / .vcxproj 的配置和平台。首次调用 MSBuild 时，查看器按打开的工程目录保存允许或拒绝；右键「更改此工程的工具授权…」可重新选择。允许后，VividCode 读取当前设计时编译参数、包含目录和实际参与编译的源文件，在共享缓存中生成分析用数据库，然后画图。C# 的工程求值沿用同一授权，可选择工程、构建配置、平台和目标框架。Python 可按整个目录或各 pyproject.toml / .pyproj 所在源码目录分析，JS/TS 可选择全部或某份 tsconfig/jsconfig 配置，Java 可选择源码目录或 vividcode.java.json、vividcode.java.<名称>.json。Java 设置见 [Java 语义索引](../Document/Java语义索引.md)。
 
 Unity 先在对应编辑器完成编译并生成 .sln/.csproj；改脚本集合、asmdef、包或目标后先重生成工程，再刷新。Python 支持项目根和 src 的导入；JS/TS 支持 JSX/TSX、tsconfig/jsconfig、paths/references。
 

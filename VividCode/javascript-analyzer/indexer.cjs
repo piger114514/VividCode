@@ -100,7 +100,12 @@ function analyze() {
     configs.set(key(p), {path: p, parsed});
     for (const ref of parsed.projectReferences || []) config(ts.resolveProjectReferencePath(ref));
   }
-  inventory.configs.forEach(config);
+  const profile = process.env.VIVIDCODE_ANALYSIS_PROFILE;
+  const selected = profile && key(profile) !== key(root);
+  if (selected) {
+    if (!key(profile).startsWith(key(root) + '/')) throw new Error('Configuration is outside the project.');
+    config(profile);
+  } else inventory.configs.forEach(config);
   const programs = [], assigned = new Set();
   const display = new Set(inventory.files.map(key));
   for (const c of configs.values()) {
@@ -109,7 +114,7 @@ function analyze() {
     if (roots.length) programs.push({roots, options: {...c.parsed.options, noEmit: true}, scope: relative(c.path)});
   }
   // An ancestor config's include/exclude remains authoritative. Unconfigured files use defaults.
-  const loose = inventory.files.filter(p => !assigned.has(key(p)) && ![...configs.values()].some(c =>
+  const loose = selected ? [] : inventory.files.filter(p => !assigned.has(key(p)) && ![...configs.values()].some(c =>
     key(p).startsWith(key(path.dirname(c.path)) + '/')));
   if (loose.length) programs.push({roots: loose, options: defaults, scope: 'Project source without tsconfig'});
   const units = []; let unresolved = 0;

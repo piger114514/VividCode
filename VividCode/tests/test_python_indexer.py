@@ -46,6 +46,16 @@ class PythonIndexTests(unittest.TestCase):
         return [(symbols[r['source_id']]['qualified_name'], symbols[r['target_id']]['qualified_name'], r)
                 for u in self.data()['units'] for r in u['relations']]
 
+    def test_switch_profile(self):
+        from unittest.mock import patch
+        for folder in ('a', 'b'):
+            self.write(folder + '/pyproject.toml', '')
+            self.write(folder + '/source.py', 'value = 1')
+        for folder in ('a', 'b', 'a'):
+            with patch.dict(os.environ, VIVIDCODE_ANALYSIS_PROFILE=str(self.root / folder / 'pyproject.toml')):
+                self.assertEqual(self.run_index(), 0)
+                self.assertEqual([u['file'] for u in self.data()['units']], [folder + '/source.py'])
+
     def test_variables_parameters_imports_and_lexical_identity(self):
         self.write('api.py', 'shared=1\ndef first(x):\n    value=x\n    def nested():\n        nonlocal value\n        return value\n    return value+shared\nclass C:\n    field=2\n    def run(self,p):\n        self.count=p\n        return self.count+self.field\n')
         self.write('use.py', 'from api import shared as other\nimport api\ndef second(x):\n    value=x\n    return value+other+api.shared\n')

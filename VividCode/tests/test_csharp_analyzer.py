@@ -75,6 +75,18 @@ public class Use {
     def export(self):
         return json.loads(self.run_command([str(EXE), 'export', '--project', str(self.root)]).stdout)
 
+    def test_mixed_solution_uses_csharp_members(self):
+        self.write('Tools/Tools.pyproj', '<Project/>')
+        self.write('Mixed.sln', '\n'.join([
+            'Microsoft Visual Studio Solution File, Format Version 12.00',
+            'Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "App", "App\\App.csproj", "{8AD15771-9A95-4B95-A890-7EB756A93954}"',
+            'EndProject',
+            'Project("{888888A0-9F3D-457C-B088-3A5042F75D52}") = "Tools", "Tools\\Tools.pyproj", "{0312272F-F45F-4A2A-8820-A62FFBD6228C}"',
+            'EndProject', 'Global', 'EndGlobal']))
+        self.run_command([str(EXE), 'index', '--project', str(self.root),
+                          '--project-file', str(self.root / 'Mixed.sln')])
+        self.assertEqual(self.export()['state']['indexed'], 2)
+
     def test_parameters_locals_shadowing_and_member_references(self):
         self.write('App/Variables.cs', 'namespace Sample; class Variables { static int shared=1; static int First(int x){int value=x; {int other=value; shared+=other;} return value+shared;} static int Second(int x){int value=x; return value+shared;} }')
         self.index()

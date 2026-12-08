@@ -1,4 +1,5 @@
 using Microsoft.Build.Locator;
+using Microsoft.Build.Construction;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.MSBuild;
@@ -19,7 +20,7 @@ internal static class Program
             if (args.Length == 0 || args[0] is not ("index" or "export")) throw new ArgumentException("Usage: index/export --project ROOT [--project-file .csproj/.sln --configuration Debug/Release --framework FRAMEWORK].");
             var options = new Dictionary<string, string>();
             for (int i = 1; i < args.Length; i += 2)
-                if (i + 1 >= args.Length || !new[] { "--project", "--project-file", "--configuration", "--framework" }.Contains(args[i]) || !options.TryAdd(args[i], args[i + 1])) throw new ArgumentException("Invalid or duplicate arguments.");
+                if (i + 1 >= args.Length || !new[] { "--project", "--project-file", "--configuration", "--framework", "--platform" }.Contains(args[i]) || !options.TryAdd(args[i], args[i + 1])) throw new ArgumentException("Invalid or duplicate arguments.");
             var root = Path.GetFullPath(options["--project"]);
             cache = Store.Layout(root);
             using var guard = Store.Lock(root);
@@ -31,11 +32,13 @@ internal static class Program
             var extension = Path.GetExtension(input).ToLowerInvariant();
             if (extension is not (".csproj" or ".sln")) throw new ArgumentException("Select .csproj or .sln.");
             string configuration = options.GetValueOrDefault("--configuration", "Debug"), framework = options.GetValueOrDefault("--framework", "");
-            if (configuration is not ("Debug" or "Release")) throw new ArgumentException("Configuration must be Debug or Release.");
+            string platform = options.GetValueOrDefault("--platform", "AnyCPU");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(configuration, @"^[\w .+()-]+$") || !System.Text.RegularExpressions.Regex.IsMatch(platform, @"^[\w .+()-]+$"))
+                throw new ArgumentException("Invalid build configuration or platform.");
             Directory.CreateDirectory(cache);
             var owner = Path.Combine(Path.GetDirectoryName(cache)!, "project.json");
             if (!File.Exists(owner)) Store.Atomic(owner, new JsonObject { ["app"] = "vividcode", ["schema"] = 1, ["projectRoot"] = root.Replace('\\', '/') });
-            state = new JsonObject { ["language"] = "c#", ["schema"] = Store.Schema, ["project_file"] = input, ["configuration"] = configuration, ["framework"] = framework, ["last_status"] = "running" };
+            state = new JsonObject { ["language"] = "c#", ["schema"] = Store.Schema, ["project_file"] = input, ["configuration"] = configuration, ["platform"] = platform, ["framework"] = framework, ["last_status"] = "running" };
             Store.Atomic(Path.Combine(cache, "config.json"), state);
             // Keep the handle alive until process exit; closing it while this process is
             // still in the job would terminate the process itself.
@@ -96,9 +99,27 @@ internal static class Program
                 if (!File.Exists(path) || Store.FileHash(path) != hash) throw new IOException("Inputs changed during analysis. Retry: " + path);
         }
     }
+    static async Task<Solution> OpenCSharpSolution(MSBuildWorkspace workspace, string input)
+    {
+        var members = SolutionFile.Parse(input).ProjectsInOrder.Where(p => p.ProjectType != SolutionProjectType.SolutionFolder).ToArray();
+        var csharp = members.Where(p => Path.GetExtension(p.RelativePath).Equals(".csproj", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (csharp.Length == 0) throw new InvalidDataException("No C# projects in the selected solution.");
+        if (csharp.Length == members.Length) return await workspace.OpenSolutionAsync(input);
+        // Preserve the solution's path and configuration mappings for the C# subset.
+        string filter = Path.Combine(Path.GetTempPath(), $"vividcode-{Guid.NewGuid():N}.slnf");
+        try
+        {
+            var selection = new { solution = new { path = input, projects = csharp.Select(p => p.RelativePath) } };
+            await File.WriteAllTextAsync(filter, System.Text.Json.JsonSerializer.Serialize(selection));
+            return await workspace.OpenSolutionAsync(filter);
+        }
+        finally { File.Delete(filter); }
+    }
+
     static async Task Index(string root, string cache, string input, JsonObject state, string msbuild)
     {
         var properties = new Dictionary<string, string> { ["Configuration"] = state["configuration"]!.GetValue<string>() };
+        properties["Platform"] = state["platform"]!.GetValue<string>().Replace("Any CPU", "AnyCPU", StringComparison.OrdinalIgnoreCase);
         var framework = state["framework"]!.GetValue<string>(); if (framework.Length > 0) properties["TargetFramework"] = framework;
         using var workspace = MSBuildWorkspace.Create(properties);
         workspace.LoadMetadataForReferencedProjects = false;
@@ -110,14 +131,14 @@ internal static class Program
         var isUnity = UnityProjectLoader.IsUnity(root, input);
         state["project_kind"] = isUnity ? "unity" : "dotnet";
         Solution solution;
-        if (isUnity) solution = await unity.Load(root, input, state["configuration"]!.GetValue<string>(), framework, msbuild, inputs.Capture);
-        else if (Path.GetExtension(input).Equals(".sln", StringComparison.OrdinalIgnoreCase)) solution = await workspace.OpenSolutionAsync(input);
+        if (isUnity) solution = await unity.Load(root, input, state["configuration"]!.GetValue<string>(), framework, msbuild, properties["Platform"], inputs.Capture);
+        else if (Path.GetExtension(input).Equals(".sln", StringComparison.OrdinalIgnoreCase)) solution = await OpenCSharpSolution(workspace, input);
         else { await workspace.OpenProjectAsync(input); solution = workspace.CurrentSolution; }
         if (workspaceFailures.Count > 0) throw new InvalidDataException(string.Join('\n', workspaceFailures.Take(15)) + "\nCheck the project SDK, workloads and NuGet dependencies; run dotnet restore in the project if needed.");
         var projects = solution.Projects.Where(p => p.Language == LanguageNames.CSharp).OrderBy(p => p.FilePath, StringComparer.Ordinal).ToArray();
         if (projects.Length == 0) throw new InvalidDataException("No loadable C# projects found.");
         if (solution.Projects.Any(p => p.Language != LanguageNames.CSharp)) throw new InvalidDataException("Only C# projects are supported. For mixed-language solutions, import the C# .csproj.");
-        var keys = projects.ToDictionary(p => p.Id, p => Store.PathKey(p.FilePath!) + "|" + p.Name + "|" + state["configuration"] + "|" + framework);
+        var keys = projects.ToDictionary(p => p.Id, p => Store.PathKey(p.FilePath!) + "|" + p.Name + "|" + state["configuration"] + "|" + properties["Platform"] + "|" + framework);
         var assemblies = new Dictionary<string, string>();
         var local = new Dictionary<ProjectId, string>(); var force = new HashSet<ProjectId>();
         var global = new SortedDictionary<string, string>();

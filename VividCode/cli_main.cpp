@@ -58,6 +58,8 @@ int main(int argc, char *argv[])
         feedback.warning = [&progress, &error](const QString &message) { progress.finish(); error << VividCode::englishConsoleMessage(message) << Qt::endl; };
         result = VividCode::generate(root, command == "-sg", true, feedback);
         progress.finish();
+        if (result.ok) for (const auto &line : result.message.split('\n'))
+            if (line.startsWith("Solution: ")) out << line << Qt::endl;
     }
     else if (command == "-c") {
         out << "Enter file limit: "; out.flush();

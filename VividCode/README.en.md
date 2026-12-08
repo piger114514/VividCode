@@ -16,7 +16,7 @@ The package includes Qt, the app-local Microsoft Visual C++ runtime, and the C++
 
 | Language | Required local tools |
 | --- | --- |
-| C/C++ | Python 3.12+ x64, LLVM/libclang, and a real `compile_commands.json` |
+| C/C++ | Python 3.12+ x64, LLVM/libclang, and either a compilation database or Visual Studio C++ Build Tools |
 | C# / Unity | The .NET SDK and workloads required by the project; `.sln` or `.csproj` |
 | Python | Python 3.12+ x64 |
 | JavaScript / TypeScript | Node.js 22 or 24 x64 |

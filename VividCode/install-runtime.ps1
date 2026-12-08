@@ -46,7 +46,7 @@ $required = @('LICENSE.txt','THIRD_PARTY_NOTICES.txt','licenses\manifest.json','
     'Qt6Sql.dll','Qt6Network.dll','sqldrivers\qsqlite.dll','platforms\qwindows.dll','tls\qschannelbackend.dll','Qt6Svg.dll','imageformats\qsvg.dll','pi-renderer\render.cjs','pi-renderer\node_modules\mathjax-full\package.json','pi-renderer\node_modules\markdown-it\package.json')
 if ($Languages -contains 'python') { $required += @('analyzer\python_indexer.py','analyzer\analyzer.py') }
 if ($Languages -contains 'java') { $required += @('java-analyzer\VividCodeJava.java') }
-if ($Languages -contains 'cpp') { $required += @('analyzer\analyzer.py','analyzer\extractor.py','analyzer\clang_bridge.py') }
+if ($Languages -contains 'cpp') { $required += @('analyzer\analyzer.py','analyzer\extractor.py','analyzer\msbuild_inputs.py','analyzer\VividCode.DesignTime.targets','analyzer\clang_bridge.py') }
 if ($Languages -contains 'csharp') { $required += @('csharp-analyzer\vividcode-csharp.dll',
     'csharp-analyzer\vividcode-csharp.runtimeconfig.json','csharp-analyzer\vividcode-csharp.deps.json',
     'csharp-analyzer\Microsoft.CodeAnalysis.CSharp.Workspaces.dll','csharp-analyzer\Microsoft.CodeAnalysis.Workspaces.MSBuild.dll',

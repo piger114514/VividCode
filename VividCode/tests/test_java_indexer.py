@@ -44,6 +44,15 @@ class JavaTests(unittest.TestCase):
     def cache(self):
         return next((self.home/'semantic').glob('*/java'))
 
+    def test_switch_profile(self):
+        for name in ('First', 'Second'):
+            self.write(name + '/Sample.java', 'class Sample { int value; }')
+            self.write('vividcode.java.' + name + '.json', json.dumps({'schema': 1, 'sourceRoots': [name]}))
+        for name in ('First', 'Second', 'First'):
+            self.env['VIVIDCODE_ANALYSIS_PROFILE'] = (self.root / ('vividcode.java.' + name + '.json')).as_posix()
+            self.index()
+            self.assertEqual({Path(u['file']).parent.name for u in self.data()['units']}, {name})
+
     def jdk(self):
         if self.env.get('VIVIDCODE_JAVA'): return Path(self.env['VIVIDCODE_JAVA']).parent
         if self.env.get('JAVA_HOME'): return Path(self.env['JAVA_HOME'])/'bin'

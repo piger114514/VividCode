@@ -138,7 +138,8 @@ int indexProject(Layout where) {
         const QString node = VividCode::localNode(), base = VividCode::sharedRuntime() + "/javascript-analyzer";
         const QString script = base + "/indexer.cjs", compiler = base + "/typescript/lib/typescript.js"; plain(script); plain(compiler);
         const auto policy = VividCode::readPolicy(where.root);
-        const QString signature = "javascript-native-2:" + QString::number(policy.maxFiles) + ':' + QString::number(policy.force) + ':' + digestFile(QCoreApplication::applicationFilePath()) + ':' + digestFile(node) + ':' + digestFile(script) + ':' + digestFile(compiler);
+        state["analysis_profile"] = qEnvironmentVariable("VIVIDCODE_ANALYSIS_PROFILE", where.root);
+        const QString signature = state["analysis_profile"].toString() + ":javascript-native-2:" + QString::number(policy.maxFiles) + ':' + QString::number(policy.force) + ':' + digestFile(QCoreApplication::applicationFilePath()) + ':' + digestFile(node) + ':' + digestFile(script) + ':' + digestFile(compiler);
         const auto current = inventory(where.root); auto payload = readJson(where.cache + "/index.json", true);
         const bool reused = payload.value("version") == signature && payload.value("inventory") == current && unchanged(payload.value("dependencies").toObject());
         emitJson({{"type", "progress"}, {"current", 0}, {"total", current.size()}, {"file", QStringLiteral("Check local Node, project configuration and module dependencies")}});

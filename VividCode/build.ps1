@@ -36,7 +36,7 @@ Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File | Copy-Item -Dest
 Copy-Item -LiteralPath "$QtRoot\plugins\platforms\qoffscreen.dll" -Destination "$buildDir\Release\platforms\qoffscreen.dll" -Force
 & "$PSScriptRoot\prepare-legal.ps1" -RuntimeDirectory "$buildDir\Release"
 if ($RunTests) {
-    $tests = @('ui_language','source_highlighting','prototype_smoke','ai_explanations','pi_agent','cli_lifecycle','generation_commands','local_environment')
+    $tests = @('project_detection','ui_language','source_highlighting','prototype_smoke','ai_explanations','pi_agent','cli_lifecycle','generation_commands','local_environment')
     if ($Languages -contains 'cpp') { $tests += @('semantic_backend','semantic_ui') }
     if ($Languages -contains 'csharp') { $tests += @('csharp_backend','csharp_ui') }
     if ($Languages -contains 'python') { $tests += @('python_backend','python_ui') }

@@ -9,6 +9,36 @@
 #include "ProjectScanner.h"
 #include <QtWidgets>
 
+inline int runProjectDetectionTest() {
+    QTemporaryDir dir;
+    if (!dir.isValid()) return 1;
+    const QString solution = dir.filePath("Mixed.sln");
+    const auto writeMembers = [&](const QStringList &members) {
+        QFile file(solution);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        for (const auto &member : members)
+            if (file.write(("Project(\"{GUID}\") = \"Member\", \"" + member + "\", \"{ID}\"\nEndProject\n").toUtf8()) < 0) return false;
+        return true;
+    };
+    if (!writeMembers({"db.sqlproj"})) return 1;
+    SemanticPanel panel;
+    panel.setProject(dir.path());
+    panel.importConfiguration(solution);
+    if (!panel.analysisLanguages().isEmpty()) return 1;
+    if (!writeMembers({"bank.vcxproj"})) return 1;
+    panel.importConfiguration(solution);
+    if (panel.analysisLanguages() != QStringList{"c++"} || panel.isBusy()) return 1;
+    if (!writeMembers({"app.csproj", "bank.vcxproj", "tools.pyproj", "ui.esproj", "db.sqlproj"})) return 1;
+    for (const auto &imported : QStringList{QString(), solution}) {
+        QMap<QString, QString> paths;
+        for (const auto &entry : detectAnalysisEntries(dir.path(), {"src/Main.java"}, imported))
+            paths.insert(entry.language, entry.path);
+        if (paths != QMap<QString, QString>{{"c#", solution}, {"c++", {}}, {"python", dir.path()},
+                                            {"javascript", dir.path()}, {"java", dir.path()}}) return 1;
+    }
+    return 0;
+}
+
 inline int runCSharpSmokeTest(QApplication &app) {
     const auto fail = [](int line) { qCritical() << "FAIL: C# UI check at CSharpSmokeTest.h line" << line; return 1; };
     QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR", "C:/Windows") + "/Fonts/msyh.ttc");
@@ -25,7 +55,7 @@ inline int runCSharpSmokeTest(QApplication &app) {
         "Microsoft Visual Studio Solution File, Format Version 12.00\n"
         "# Visual Studio Version 17\n"
         "Project(\"{9A19103F-16F7-4668-BE54-9A1E7A4F7556}\") = \"Sample\", \"Sample.csproj\", \"{29A420CF-5888-4DCA-B924-562D84B6B04C}\"\nEndProject\n"
-        "Global\n\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\n\t\tDebug|Any CPU = Debug|Any CPU\n\tEndGlobalSection\n"
+        "Global\n\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\n\t\tDebug|Any CPU = Debug|Any CPU\n\t\tRelease|Any CPU = Release|Any CPU\n\tEndGlobalSection\n"
         "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\n"
         "\t\t{29A420CF-5888-4DCA-B924-562D84B6B04C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU\n"
         "\t\t{29A420CF-5888-4DCA-B924-562D84B6B04C}.Debug|Any CPU.Build.0 = Debug|Any CPU\n\tEndGlobalSection\nEndGlobal\n";
@@ -42,6 +72,16 @@ inline int runCSharpSmokeTest(QApplication &app) {
         QObject::connect(panel, &SemanticPanel::settled, &loop, &QEventLoop::quit);
         timer.start(45000); loop.exec(); return timer.isActive() && !panel->isBusy();
     };
+    int permissionPrompts = 0;
+    QTimer permissionTimer;
+    QObject::connect(&permissionTimer, &QTimer::timeout, &window, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box && box->windowTitle() == UiLanguage::text("Project tool permission")) {
+            ++permissionPrompts;
+            box->button(QMessageBox::Yes)->click();
+        }
+    });
+    permissionTimer.start(30);
     if (!window.openProject(dir.path()) || !wait()) return fail(__LINE__);
     if (!panel->analysisLanguages().contains("c#") || window.findChild<QComboBox *>("semanticLanguage") || window.findChild<QComboBox *>("semanticFocus")) return fail(__LINE__);
     const auto configPath = VividCode::semanticDirectory(dir.path()) + "/csharp/config.json";
@@ -90,44 +130,15 @@ inline int runCSharpSmokeTest(QApplication &app) {
     const auto cachedPath = VividCode::semanticDirectory(dir.path()) + "/csharp/index.json";
     QFile index(cachedPath); if (!index.open(QIODevice::ReadOnly)) return fail(__LINE__);
     index.close();
-    // With a cache for Sample.SLN, a second solution still requires a choice.
-    if (!write("Alternative.sln", solution)) return fail(__LINE__);
-    bool choseSolution = false;
-    const auto chooseSolution = [&] {
-        auto *dialog = window.findChild<QDialog *>("analysisProjectDialog");
-        auto *list = dialog ? dialog->findChild<QListWidget *>("analysisProjectList") : nullptr;
-        if (!list || list->count() != 2) { if (dialog) dialog->reject(); return; }
-        dialog->grab().save(QCoreApplication::applicationDirPath() + "/csharp-solution-preview.png");
-        auto *item = list->item(0);
-        if (!item->text().endsWith("Alternative.sln")) { dialog->reject(); return; }
-        const QPoint pos = list->visualItemRect(item).center();
-        QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), QPointF(list->viewport()->mapToGlobal(pos)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), QPointF(list->viewport()->mapToGlobal(pos)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(list->viewport(), &press); QApplication::sendEvent(list->viewport(), &release);
-        choseSolution = dialog->result() == QDialog::Accepted;
-    };
+    if (!write("Alternative.sln", solution) || !window.openProject(dir.path()) || !wait()) return fail(__LINE__);
+    auto *profile = panel->findChild<QComboBox *>("analysisProfile-c#");
+    int alternative = profile ? profile->findText("Alternative.sln") : -1;
+    if (alternative < 0 || !profile->isEnabled()) return fail(__LINE__);
+    profile->setCurrentIndex(alternative);
+    if (!wait() || selectedProject() != dir.filePath("Alternative.sln") || permissionPrompts != 1) return fail(__LINE__);
+    profile->grab().save(QCoreApplication::applicationDirPath() + "/csharp-solution-preview.png");
     panel->setProject({});
-    QTimer::singleShot(0, panel, chooseSolution);
-    if (!window.openProject(dir.path()) || !choseSolution || !wait() || selectedProject() != dir.filePath("Alternative.sln")) return fail(__LINE__);
-    // Same-project F5 refresh uses the chosen solution without another popup.
-    bool unexpectedDialog = false;
-    QTimer::singleShot(0, panel, [&] {
-        if (auto *dialog = window.findChild<QDialog *>("analysisProjectDialog")) { unexpectedDialog = true; dialog->reject(); }
-    });
-    auto *refresh = window.findChild<QAction *>("refreshProjectAction");
-    if (!refresh || refresh->shortcut() != QKeySequence::Refresh) return fail(__LINE__);
-    refresh->trigger();
-    if (!wait() || unexpectedDialog || selectedProject() != dir.filePath("Alternative.sln")) return fail(__LINE__);
-    panel->setProject({});
-    QTimer::singleShot(0, panel, [&] {
-        if (auto *dialog = window.findChild<QDialog *>("analysisProjectDialog")) dialog->reject();
-    });
-    window.openProject(dir.path());
-    if (panel->isBusy() || !window.findChild<QLabel *>("semanticStatus")->text().contains(QStringLiteral("Project selection cancelled")) || selectedProject() != dir.filePath("Alternative.sln")) return fail(__LINE__);
-    choseSolution = false;
-    QTimer::singleShot(0, panel, chooseSolution);
-    refresh->trigger();
-    if (!choseSolution || !wait()) return fail(__LINE__);
+    if (!window.openProject(dir.path()) || !wait() || selectedProject() != dir.filePath("Alternative.sln") || permissionPrompts != 1) return fail(__LINE__);
     // A real C++ compilation database and C# solution are analyzed in one open.
     if (!write("native.cpp", "struct Native { int value; int Read() { return value; } };\nint runNative() { Native n{}; return n.Read(); }\n")) return fail(__LINE__);
     const QJsonArray commands{QJsonObject{{"directory", dir.path()}, {"file", "native.cpp"}, {"arguments", QJsonArray{"clang++", "-std=c++17", "-c", "native.cpp"}}}};
@@ -145,7 +156,7 @@ inline int runCSharpSmokeTest(QApplication &app) {
     QSet<QString> sidebarFiles;
     for (int i = 0; i < symbols->topLevelItemCount(); ++i) sidebarFiles.insert(symbols->topLevelItem(i)->text(0));
     if (!sidebarFiles.contains("Worker.cs") || !sidebarFiles.contains("Use.cs") || !sidebarFiles.contains("native.cpp")) return fail(__LINE__);
-    window.findChild<QComboBox *>("csharpConfiguration")->setCurrentText("Release");
+    window.findChild<QComboBox *>("csharpConfiguration")->setCurrentText("Release|Any CPU");
     if (!wait()) return fail(__LINE__);
     {
         UnifiedGraphStore store(dir.path());

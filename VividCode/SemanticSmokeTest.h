@@ -71,6 +71,68 @@ inline int runRealGraphValidation(QApplication &app, const QString &project, con
     return 0;
 }
 
+// Exercise normal discovery and configuration changes in an isolated QA installation.
+inline int runNativeProfilesTest(QApplication &app, const QString &project, const QString &expectedFile) {
+    const QString testHome = qEnvironmentVariable("VIVIDCODE_HOME");
+    if (!QFileInfo::exists(testHome + "/.profile-test-home")) return semanticTestFailure(__LINE__);
+    VividCodeWindow window; window.show();
+    auto *panel = window.findChild<SemanticPanel *>();
+    int prompts = 0;
+    QTimer prompt;
+    QObject::connect(&prompt, &QTimer::timeout, &window, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box && box->windowTitle() == UiLanguage::text("Project tool permission")) {
+            ++prompts;
+            box->button(QMessageBox::Yes)->click();
+        }
+    });
+    prompt.start(30);
+    const auto wait = [&] {
+        QElapsedTimer time; time.start();
+        while (panel->isBusy() && time.elapsed() < 120000) {
+            app.processEvents(QEventLoop::AllEvents, 100);
+            QThread::msleep(10);
+        }
+        return !panel->isBusy();
+    };
+    if (!window.openProject(project) || !wait()) return semanticTestFailure(__LINE__);
+    auto *config = panel->findChild<QComboBox *>("analysisProfile-c++");
+    auto *graph = panel->findChild<RelationGraph *>();
+    const auto check = [&](const QString &variant) {
+        UnifiedGraphStore store(project);
+        const auto snapshot = store.load().value("c++");
+        const auto state = snapshot.value("state").toObject();
+        const auto units = snapshot.value("units").toArray();
+        int relations = 0, symbols = 0;
+        bool found = false;
+        for (const auto &item : units) {
+            const auto unit = item.toObject();
+            found |= QFileInfo(unit.value("file").toString()).fileName() == expectedFile;
+            relations += unit.value("relations").toArray().size();
+            symbols += unit.value("symbols").toArray().size();
+        }
+        const auto *scene = graph->findChild<QGraphicsScene *>("relationGraphScene");
+        qInfo() << variant << "units" << units.size() << "symbols" << symbols << "relations" << relations
+                << "scene items" << (scene ? scene->items().size() : 0) << "permission prompts" << prompts;
+        if (!found || state.value("configuration") != variant || state.value("last_status") != "ok" || !relations ||
+            !scene || scene->items().isEmpty()) {
+            qCritical() << panel->findChild<QPlainTextEdit *>("semanticDiagnostics")->toPlainText(); return false;
+        }
+        return true;
+    };
+    if (!config || !config->currentText().endsWith("Debug|x64") || !check("Debug|x64")) return semanticTestFailure(__LINE__);
+    const auto initial = config->currentText();
+    QString release = initial; release.replace("Debug|x64", "Release|x64");
+    if (config->findText(release) < 0) return semanticTestFailure(__LINE__);
+    config->setCurrentText(release);
+    if (!wait() || !check("Release|x64")) return semanticTestFailure(__LINE__);
+    panel->setProject({});
+    if (!window.openProject(project) || !wait() || config->currentText() != release || prompts != 1) return semanticTestFailure(__LINE__);
+    config->setCurrentText(initial);
+    if (!wait() || !check("Debug|x64") || prompts != 1) return semanticTestFailure(__LINE__);
+    return window.grab().save(testHome + "/native-project.png") ? 0 : 1;
+}
+
 inline int runSemanticSmokeTest(QApplication &app) {
     const QString fonts = qEnvironmentVariable("WINDIR", "C:/Windows") + "/Fonts/";
     QFontDatabase::addApplicationFont(fonts + "msyh.ttc");
@@ -78,6 +140,8 @@ inline int runSemanticSmokeTest(QApplication &app) {
     app.setFont(QFont("Microsoft YaHei", 10));
     if (!runRelationGraphModelTest()) return semanticTestFailure(__LINE__);
     const auto realProject = qEnvironmentVariable("VIVIDCODE_GRAPH_PROJECT");
+    const auto nativeFile = qEnvironmentVariable("VIVIDCODE_NATIVE_TEST_FILE");
+    if (!realProject.isEmpty() && !nativeFile.isEmpty()) return runNativeProfilesTest(app, realProject, nativeFile);
     if (!realProject.isEmpty()) return runRealGraphValidation(app, realProject, qEnvironmentVariable("VIVIDCODE_GRAPH_DATABASE"));
     QTemporaryDir dir(QDir::tempPath() + QStringLiteral("/vividcode 语义-XXXXXX"));
     if (!dir.isValid()) return semanticTestFailure(__LINE__);

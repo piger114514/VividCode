@@ -51,6 +51,16 @@ class JavaScriptTests(unittest.TestCase):
     def has_edge(self, a, b, kind):
         self.assertTrue(any(x == a and y == b and r['type'] == kind for x, y, r in self.edges()), (a, b, kind, self.edges()))
 
+    def test_switch_profile(self):
+        from unittest.mock import patch
+        for name in ('one', 'two'):
+            self.write(name + '.ts', 'export const value = 1')
+            self.write('tsconfig.' + name + '.json', json.dumps({'files': [name + '.ts']}))
+        for name in ('one', 'two', 'one'):
+            with patch.dict(os.environ, VIVIDCODE_ANALYSIS_PROFILE=str(self.root / ('tsconfig.' + name + '.json'))):
+                self.assertEqual(self.run_index(), 0, self.log)
+                self.assertEqual({Path(u['file']).name for u in self.data()['units']}, {name + '.ts'})
+
     def test_parameters_destructuring_shadowing_and_imported_variables(self):
         self.write('api.ts', 'export const shared=1; export function first(x:number){let value=x; {let value=2; console.log(value);} return value+shared;}')
         self.write('use.ts', 'import {shared} from "./api"; function second({x}:{x:number}){let value=x; return value+shared;}')

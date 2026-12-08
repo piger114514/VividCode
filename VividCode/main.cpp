@@ -72,6 +72,7 @@ int main(int argc, char *argv[])
         QToolTip { background:#282828; color:#f0f0f0; border:1px solid #484848; }
     )");
     QCoreApplication::setApplicationName("vividcode");
+    if (app.arguments().contains("--project-detection-test")) return runProjectDetectionTest();
     if (app.arguments().contains("--language-test")) return runUiLanguageTest(app);
     if (app.arguments().contains("--verify-ui-language")) return verifyUiLanguage(app, app.arguments().value(app.arguments().indexOf("--verify-ui-language") + 1));
     if (app.arguments().contains("--highlight-test")) return runSourceHighlightTest(app);

@@ -1,4 +1,5 @@
 #include "ProjectStore.h"
+#include "ProjectDetection.h"
 #include "ProjectScanner.h"
 #include "SharedRuntime.h"
 #include "GenerationControl.h"
@@ -142,11 +143,19 @@ QJsonObject loadRecord(const QString &directory, const QString &id)
 }
 
 QString recordSnapshot(StoreAccess &store, QJsonObject manifest, const VividCode::ReadPolicy &policy, const std::function<void()> &checkpoint = {},
-    const std::function<void(qint64, qint64)> &progress = {})
+    const std::function<void(qint64, qint64)> &progress = {}, QJsonArray *configurations = nullptr)
 {
     const ScanResult scan = scanProject(store.root, policy, checkpoint);
     if (!scan.error.isEmpty()) fail(scan.error);
     if (scan.truncated) fail(QStringLiteral("File limit reached. Use vividcode -c or -sg."));
+    if (configurations) {
+        for (const QString &path : scan.configurations) {
+            const QFileInfo file(QDir(store.root).filePath(path));
+            auto languages = projectLanguages(file).values();
+            languages.sort();
+            configurations->append(QJsonObject{{"path", path}, {"languages", QJsonArray::fromStringList(languages)}});
+        }
+    }
     QJsonArray files;
     if (progress) progress(0, scan.files.size());
     for (const auto &relative : scan.files) {
@@ -366,7 +375,8 @@ Result generate(const QString &projectRoot, bool force, bool consoleInput, const
         }
         store.directory = project.stage;
         for (const auto &id : manifest.value("history").toArray()) { checkpoint(); loadRecord(store.directory, id.toString()); }
-        recordMessage = recordSnapshot(store, manifest, policy, checkpoint, feedback.progress);
+        QJsonArray configurations;
+        recordMessage = recordSnapshot(store, manifest, policy, checkpoint, feedback.progress, &configurations);
         manifest = loadManifest(store.directory);
         if (QFileInfo::exists(store.directory + "/semantic")) {
             const QString existingCache = checkedCache(store.root, false);
@@ -381,6 +391,11 @@ Result generate(const QString &projectRoot, bool force, bool consoleInput, const
         }
         copyEntry(runtime.filePath("vividcode-launcher.exe"), store.directory + "/vividcode-viewer.exe", checkpoint);
         removeLegacyRuntime(store, manifest);
+        manifest["analysisProjects"] = configurations;
+        for (const auto &item : configurations) {
+            const QString path = item.toObject().value("path").toString();
+            if (path.endsWith(".sln", Qt::CaseInsensitive)) recordMessage += "\nSolution: " + path;
+        }
         manifest["deployment"] = "shared";
         manifest["cacheKey"] = projectCacheKey(store.root);
         manifest["forceRead"] = force;
